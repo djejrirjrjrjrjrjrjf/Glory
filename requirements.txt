@@ -1,15 +1,4 @@
-pexpect
-flask==3.0.3
-flask-cors==4.0.1
-pexpect
-urllib3
-requests
-httpx
-aiohttp
-pycryptodome
-protobuf
-protobuf-decoder
-google-play-scraper
-colorama
+flask
+flask-cors
 werkzeug
 pexpect
