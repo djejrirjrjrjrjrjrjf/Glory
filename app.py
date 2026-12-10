@@ -1,4 +1,37 @@
-import os, uuid, shutil, threading, subprocess, zipfile, sqlite3, re
+import sys
+import subprocess
+import importlib.util
+
+# ============================================================
+#  AUTO MODULE INSTALLER (শুধু app.py রান করলেই কাজ করবে)
+# ============================================================
+def install_missing_modules():
+    required = {
+        'flask': 'flask',
+        'flask_cors': 'flask-cors',
+        'werkzeug': 'werkzeug',
+        'pexpect': 'pexpect'
+    }
+    
+    print("[System] Checking required modules...")
+    for module_name, pip_name in required.items():
+        if importlib.util.find_spec(module_name) is None:
+            print(f"[System] Missing '{module_name}'. Installing...")
+            try:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", pip_name])
+                print(f"[System] '{pip_name}' installed successfully!")
+            except Exception as e:
+                print(f"[Error] Failed to install '{pip_name}': {e}")
+                sys.exit(1)
+    print("[System] All modules are ready.\n")
+
+# রান করার আগেই চেক ও ইনস্টল করে নেবে
+install_missing_modules()
+
+# ============================================================
+#  APP CODE STARTS HERE
+# ============================================================
+import os, uuid, shutil, threading, zipfile, sqlite3, re
 from pathlib import Path, PurePosixPath
 from functools import wraps
 import pexpect
@@ -7,9 +40,6 @@ from flask_cors import CORS
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 
-# ============================================================
-#  APP CONFIG
-# ============================================================
 app = Flask(__name__, static_folder='static', static_url_path='/static')
 app.secret_key = os.environ.get('SECRET_KEY', uuid.uuid4().hex)
 CORS(app, supports_credentials=True)
@@ -20,7 +50,6 @@ PORT = int(os.environ.get('PORT', '8080'))
 ROOT = Path.home().resolve()
 DB_PATH = ROOT / '.rony_glory_users.db'
 
-# sessions: { sid: {shell, name, buffer, owner_id} }
 sessions = {}
 lock = threading.RLock()
 
@@ -33,7 +62,6 @@ def db_conn():
     conn.row_factory = sqlite3.Row
     return conn
 
-
 def init_db():
     with db_conn() as c:
         c.execute('''
@@ -44,7 +72,6 @@ def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
-
 
 def email_valid(email):
     return bool(re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email))
@@ -63,9 +90,7 @@ def login_required(f):
         return f(*a, **kw)
     return wrapper
 
-
 def current_uid():
-    """বর্তমান logged-in user এর id।"""
     return session.get('user_id')
 
 
@@ -77,7 +102,6 @@ def login_page():
     if session.get('user_id'):
         return redirect('/')
     return send_from_directory('.', 'login.html')
-
 
 @app.post('/api/auth/register')
 def auth_register():
@@ -106,7 +130,6 @@ def auth_register():
         app.logger.exception('register failed')
         return jsonify(ok=False, error=str(e)), 500
 
-
 @app.post('/api/auth/login')
 def auth_login():
     d = request.get_json(silent=True) or {}
@@ -123,10 +146,8 @@ def auth_login():
     session['email'] = row['email']
     return jsonify(ok=True, email=row['email'])
 
-
 @app.post('/api/auth/logout')
 def auth_logout():
-    # logout করার সময় এই user এর সব session বন্ধ করে দাও
     uid = session.get('user_id')
     if uid:
         with lock:
@@ -140,7 +161,6 @@ def auth_logout():
                         pass
     session.clear()
     return jsonify(ok=True)
-
 
 @app.get('/api/auth/me')
 def auth_me():
@@ -156,16 +176,13 @@ def shell_path():
     p = '/data/data/com.termux/files/usr/bin/bash'
     return p if os.path.exists(p) else (shutil.which('bash') or '/bin/sh')
 
-
 def reader(sid):
     while True:
         with lock:
             item = sessions.get(sid)
-            if not item:
-                return
+            if not item: return
             sh = item['shell']
-        if not sh.isalive():
-            return
+        if not sh.isalive(): return
         try:
             out = sh.read_nonblocking(4096, timeout=1)
             if out:
@@ -173,34 +190,29 @@ def reader(sid):
                     if sid in sessions:
                         sessions[sid]['buffer'].append(out)
                         sessions[sid]['buffer'] = sessions[sid]['buffer'][-2000:]
-        except pexpect.TIMEOUT:
-            continue
-        except (pexpect.EOF, OSError):
-            return
-        except Exception:
-            continue
-
+        except pexpect.TIMEOUT: continue
+        except (pexpect.EOF, OSError): return
+        except Exception: continue
 
 def create_session(owner_id):
-    """
-    নতুন terminal session তৈরি করে, owner_id দিয়ে tag করে।
-    নাম (bot1, bot2, ...) শুধু এই user এর নিজের session এর মধ্যে unique।
-    """
     sid, cmd = str(uuid.uuid4()), shell_path()
     try:
         env = os.environ.copy()
         env.update(PS1='', PROMPT_COMMAND='', TERM='dumb')
         args = ['--noprofile', '--norc', '-i'] if Path(cmd).name == 'bash' else []
+        
+        # টার্মিনাল ইউজারের নিজের ফোল্ডার থেকে শুরু হবে
+        user_dir = ROOT / 'users' / str(owner_id)
+        user_dir.mkdir(parents=True, exist_ok=True)
+        
         sh = pexpect.spawn(
             cmd, args=args, encoding='utf-8', timeout=None,
-            dimensions=(40, 120), echo=False, env=env, cwd=str(ROOT)
+            dimensions=(40, 120), echo=False, env=env, cwd=str(user_dir)
         )
         with lock:
-            # এই user এর নিজের session এর মধ্যে নাম conflict এড়ানোর জন্য
             used = {v['name'] for v in sessions.values() if v.get('owner_id') == owner_id}
             n = 1
-            while f'bot{n}' in used:
-                n += 1
+            while f'bot{n}' in used: n += 1
             sessions[sid] = {
                 'shell': sh,
                 'name': f'bot{n}',
@@ -213,21 +225,12 @@ def create_session(owner_id):
         app.logger.exception('Terminal creation failed')
         return None
 
-
 def get_user_session(sid, uid):
-    """শুধুমাত্র নিজের session ফেরত দেয়, না হলে None।"""
     with lock:
         item = sessions.get(sid)
         if item and item.get('owner_id') == uid:
             return item
     return None
-
-
-def safe_path(value=''):
-    p = (ROOT / str(value or '').replace('\\', '/').lstrip('/')).resolve()
-    if p != ROOT and ROOT not in p.parents:
-        raise ValueError('Home directory-r baire access kora jabe na')
-    return p
 
 
 # ============================================================
@@ -240,7 +243,7 @@ def index():
 
 
 # ============================================================
-#  TERMINAL API (per-user isolated)
+#  TERMINAL API
 # ============================================================
 @app.get('/api/sessions')
 @login_required
@@ -254,7 +257,6 @@ def get_sessions():
         ]
     return jsonify(sessions=data)
 
-
 @app.post('/api/session/create')
 @login_required
 def api_create():
@@ -265,7 +267,6 @@ def api_create():
     with lock:
         name = sessions[sid]['name']
     return jsonify(ok=True, id=sid, name=name)
-
 
 @app.post('/api/session/close')
 @login_required
@@ -283,7 +284,6 @@ def api_close():
             pass
     return jsonify(ok=True)
 
-
 @app.post('/api/run')
 @login_required
 def api_run():
@@ -300,7 +300,6 @@ def api_run():
     except Exception as e:
         return jsonify(ok=False, error=str(e)), 500
 
-
 @app.get('/api/output')
 @login_required
 def api_output():
@@ -316,19 +315,13 @@ def api_output():
 
 
 # ============================================================
-#  FILE MANAGER API (per-user root)
+#  FILE MANAGER API
 # ============================================================
 def user_root():
-    """
-    প্রতিটা user এর জন্য আলাদা home folder।
-    path: ~/users/<uid>/
-    File Manager শুধু এই folder এর ভেতরে কাজ করবে।
-    """
     uid = current_uid()
     base = ROOT / 'users' / str(uid)
     base.mkdir(parents=True, exist_ok=True)
     return base
-
 
 def safe_user_path(value=''):
     base = user_root()
@@ -336,7 +329,6 @@ def safe_user_path(value=''):
     if p != base and base not in p.parents:
         raise ValueError('নিজের folder এর বাইরে access নিষিদ্ধ')
     return p
-
 
 @app.get('/api/files')
 @login_required
@@ -359,7 +351,6 @@ def files_list():
     except ValueError as e:
         return jsonify(ok=False, error=str(e)), 403
 
-
 @app.post('/api/files/upload')
 @login_required
 def files_upload():
@@ -376,7 +367,6 @@ def files_upload():
         return jsonify(ok=True, saved=saved)
     except ValueError as e:
         return jsonify(ok=False, error=str(e)), 403
-
 
 @app.post('/api/files/unzip')
 @login_required
@@ -402,7 +392,6 @@ def files_unzip():
     except ValueError as e:
         return jsonify(ok=False, error=str(e)), 403
 
-
 @app.post('/api/files/mkdir')
 @login_required
 def files_mkdir():
@@ -423,7 +412,6 @@ def files_mkdir():
         return jsonify(ok=False, error=str(e)), 403
     except Exception as e:
         return jsonify(ok=False, error=str(e)), 500
-
 
 @app.post('/api/files/rename')
 @login_required
@@ -453,9 +441,33 @@ def files_rename():
     except Exception as e:
         return jsonify(ok=False, error=str(e)), 500
 
+@app.post('/api/files/delete')
+@login_required
+def files_delete():
+    d = request.get_json(silent=True) or {}
+    try:
+        folder = safe_user_path(d.get('path', ''))
+        name = str(d.get('name', '')).strip()
+        if not name or name in ('.', '..') or '/' in name or '\\' in name:
+            return jsonify(ok=False, error='Valid name দিন'), 400
+        target = (folder / name).resolve()
+        if target.parent != folder:
+            return jsonify(ok=False, error='Invalid path'), 400
+        if not target.exists():
+            return jsonify(ok=False, error='File/folder পাওয়া যায়নি'), 404
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        return jsonify(ok=True, name=name)
+    except ValueError as e:
+        return jsonify(ok=False, error=str(e)), 403
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)), 500
+
 
 # ============================================================
-#  IMPORT
+#  IMPORT (ম্যানুয়াল বাটনের জন্য)
 # ============================================================
 @app.post('/api/import')
 @login_required
