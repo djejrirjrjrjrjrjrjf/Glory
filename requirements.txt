@@ -1,6 +1,7 @@
+pexpect
 flask==3.0.3
 flask-cors==4.0.1
-pexpect==4.9.0
+pexpect
 urllib3
 requests
 httpx
@@ -11,3 +12,4 @@ protobuf-decoder
 google-play-scraper
 colorama
 werkzeug
+pexpect
