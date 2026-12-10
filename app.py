@@ -16,7 +16,7 @@ CORS(app, supports_credentials=True)
 app.config['MAX_CONTENT_LENGTH'] = 200 * 1024 * 1024
 
 HOST = '0.0.0.0'
-PORT = int(os.environ.get('PORT', '20001'))
+PORT = int(os.environ.get('PORT', '8080'))
 ROOT = Path.home().resolve()
 DB_PATH = ROOT / '.rony_glory_users.db'
 
@@ -65,6 +65,7 @@ def login_required(f):
 
 
 def current_uid():
+    """বর্তমান logged-in user এর id।"""
     return session.get('user_id')
 
 
@@ -125,6 +126,7 @@ def auth_login():
 
 @app.post('/api/auth/logout')
 def auth_logout():
+    # logout করার সময় এই user এর সব session বন্ধ করে দাও
     uid = session.get('user_id')
     if uid:
         with lock:
@@ -180,21 +182,21 @@ def reader(sid):
 
 
 def create_session(owner_id):
+    """
+    নতুন terminal session তৈরি করে, owner_id দিয়ে tag করে।
+    নাম (bot1, bot2, ...) শুধু এই user এর নিজের session এর মধ্যে unique।
+    """
     sid, cmd = str(uuid.uuid4()), shell_path()
     try:
         env = os.environ.copy()
         env.update(PS1='', PROMPT_COMMAND='', TERM='dumb')
         args = ['--noprofile', '--norc', '-i'] if Path(cmd).name == 'bash' else []
-        
-        # 🟢 টার্মিনাল এখন ইউজারের নিজের ফোল্ডার থেকে শুরু হবে
-        user_dir = ROOT / 'users' / str(owner_id)
-        user_dir.mkdir(parents=True, exist_ok=True)
-        
         sh = pexpect.spawn(
             cmd, args=args, encoding='utf-8', timeout=None,
-            dimensions=(40, 120), echo=False, env=env, cwd=str(user_dir)
+            dimensions=(40, 120), echo=False, env=env, cwd=str(ROOT)
         )
         with lock:
+            # এই user এর নিজের session এর মধ্যে নাম conflict এড়ানোর জন্য
             used = {v['name'] for v in sessions.values() if v.get('owner_id') == owner_id}
             n = 1
             while f'bot{n}' in used:
@@ -213,6 +215,7 @@ def create_session(owner_id):
 
 
 def get_user_session(sid, uid):
+    """শুধুমাত্র নিজের session ফেরত দেয়, না হলে None।"""
     with lock:
         item = sessions.get(sid)
         if item and item.get('owner_id') == uid:
@@ -237,7 +240,7 @@ def index():
 
 
 # ============================================================
-#  TERMINAL API
+#  TERMINAL API (per-user isolated)
 # ============================================================
 @app.get('/api/sessions')
 @login_required
@@ -313,9 +316,14 @@ def api_output():
 
 
 # ============================================================
-#  FILE MANAGER API
+#  FILE MANAGER API (per-user root)
 # ============================================================
 def user_root():
+    """
+    প্রতিটা user এর জন্য আলাদা home folder।
+    path: ~/users/<uid>/
+    File Manager শুধু এই folder এর ভেতরে কাজ করবে।
+    """
     uid = current_uid()
     base = ROOT / 'users' / str(uid)
     base.mkdir(parents=True, exist_ok=True)
@@ -440,32 +448,6 @@ def files_rename():
             return jsonify(ok=False, error='এই নামে অন্য ফাইল/ফোল্ডার আছে'), 409
         source.rename(target)
         return jsonify(ok=True, name=new_name)
-    except ValueError as e:
-        return jsonify(ok=False, error=str(e)), 403
-    except Exception as e:
-        return jsonify(ok=False, error=str(e)), 500
-
-
-# 🟢 নতুন যোগ করা ডিলিট রাউট
-@app.post('/api/files/delete')
-@login_required
-def files_delete():
-    d = request.get_json(silent=True) or {}
-    try:
-        folder = safe_user_path(d.get('path', ''))
-        name = str(d.get('name', '')).strip()
-        if not name or name in ('.', '..') or '/' in name or '\\' in name:
-            return jsonify(ok=False, error='Valid name দিন'), 400
-        target = (folder / name).resolve()
-        if target.parent != folder:
-            return jsonify(ok=False, error='Invalid path'), 400
-        if not target.exists():
-            return jsonify(ok=False, error='File/folder পাওয়া যায়নি'), 404
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink()
-        return jsonify(ok=True, name=name)
     except ValueError as e:
         return jsonify(ok=False, error=str(e)), 403
     except Exception as e:
